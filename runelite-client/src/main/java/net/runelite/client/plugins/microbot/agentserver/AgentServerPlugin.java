@@ -52,7 +52,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 		description = "HTTP server for AI agent communication - exposes widget inspection, game interaction, and state endpoints",
 		tags = {"agent", "ai", "server", "automation"},
 		enabledByDefault = false,
-		version = "1.0.2"
+		version = "1.0.1"
 )
 @Slf4j
 public class AgentServerPlugin extends Plugin {
@@ -134,6 +134,7 @@ public class AgentServerPlugin extends Plugin {
 
 		String token = ensureAuthToken();
 		AgentHandler.setTokenSupplier(() -> configManager.getConfiguration(AgentServerConfig.GROUP, AgentServerConfig.KEY_TOKEN));
+		AgentHandler.setAllowRemoteAccess(config.bindAllInterfaces());
 
 		executor = Executors.newFixedThreadPool(4, new ThreadFactory() {
 			private final AtomicInteger count = new AtomicInteger(1);
@@ -173,7 +174,6 @@ public class AgentServerPlugin extends Plugin {
 	}
 
 	private List<AgentHandler> buildHandlers(int maxResults) {
-		java.util.concurrent.locks.ReentrantLock actionLock = new java.util.concurrent.locks.ReentrantLock();
 		List<AgentHandler> handlers = new ArrayList<>(Arrays.asList(
 				new WidgetListHandler(gson, maxResults),
 				new WidgetSearchHandler(gson, maxResults),
@@ -184,7 +184,8 @@ public class AgentServerPlugin extends Plugin {
 				new NpcHandler(gson, maxResults),
 				new ObjectHandler(gson, maxResults),
 				new WalkHandler(gson),
-				new BankHandler(gson, actionLock),
+				new WalkerShadowHandler(gson),
+				new BankHandler(gson),
 				new DialogueHandler(gson),
 				new GroundItemHandler(gson, maxResults),
 				new SkillsHandler(gson, client),
@@ -206,7 +207,7 @@ public class AgentServerPlugin extends Plugin {
 				new VarChangesHandler(gson),
 				new TileHandler(gson),
 				new PluginHubHandler(gson, microbotPluginManager, maxResults),
-				new GrandExchangeHandler(gson, actionLock)
+				new GrandExchangeHandler(gson)
 		));
 		List<String> paths = new ArrayList<>();
 		for (AgentHandler handler : handlers) {
@@ -219,8 +220,9 @@ public class AgentServerPlugin extends Plugin {
 
 	private boolean startTcp(List<AgentHandler> handlers) {
 		int port = ensurePort();
+		String bindHost = config.bindAllInterfaces() ? "0.0.0.0" : "127.0.0.1";
 		try {
-			server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+			server = HttpServer.create(new InetSocketAddress(bindHost, port), 0);
 		} catch (java.net.BindException e) {
 			log.warn("Agent server port {} is already in use (likely another Microbot client). Skipping agent server startup for this instance.", port);
 			stopServer();
@@ -236,7 +238,7 @@ public class AgentServerPlugin extends Plugin {
 			server.createContext(handler.getPath(), handler);
 		}
 		server.start();
-		log.info("Agent server bound to 127.0.0.1:{}", port);
+		log.info("Agent server bound to {}:{}", bindHost, port);
 		return true;
 	}
 
