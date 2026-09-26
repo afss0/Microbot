@@ -135,8 +135,14 @@ public class Rs2Antiban {
     public static int TIMEOUT = 0;
     @Getter
     private static Activity activity;
+    /**
+     * LOCKED (fork customization): pinned to {@link ActivityIntensity#VERY_LOW} and never reassigned.
+     * Mouse speed is forced independently in {@code NaturalMouse.getFactory()} and ignores this value;
+     * the lock stops scripts, hub plugins, the dynamic-intensity feature and the UI slider from
+     * churning it (it was constantly flipping Very Low ↔ Low). See {@link #setActivityIntensity}.
+     */
     @Getter
-    private static ActivityIntensity activityIntensity;
+    private static ActivityIntensity activityIntensity = ActivityIntensity.VERY_LOW;
     @Getter
     @Setter
     private static Category category;
@@ -146,31 +152,38 @@ public class Rs2Antiban {
 
 
     public static void setActivity(@NotNull Activity activity) {
-        ActivityIntensity intensity = activity.getActivityIntensity();
         Rs2Antiban.activity = activity;
         Rs2Antiban.category = activity.getCategory();
-        Rs2Antiban.activityIntensity = intensity;
+        // activityIntensity intentionally NOT updated here — it is locked to VERY_LOW (see
+        // setActivityIntensity). The playStyle seed below keeps using the activity's own intensity,
+        // so cooldown cadence behaves as it did before the lock.
 
-        PlayStyle style = playStyle;
         if (Rs2AntibanSettings.simulateAttentionSpan) {
-            style = PlayStyle.EXTREME_AGGRESSIVE;
-            //Rs2Antiban.playStyle = activityIntensity.getPlayStyle();
-        } else if (style == null) {
-            style = intensity.getPlayStyle();
+            Rs2Antiban.playStyle = PlayStyle.EXTREME_AGGRESSIVE;
+        } else {
+            if (Rs2Antiban.playStyle == null)
+                Rs2Antiban.playStyle = activity.getActivityIntensity().getPlayStyle();
         }
 
         if (Rs2AntibanSettings.randomIntervals) {
-            style = PlayStyle.RANDOM;
+            Rs2Antiban.playStyle = PlayStyle.RANDOM;
         }
-        Rs2Antiban.playStyle = style;
-        style.frequency = intensity.getFrequency();
-        style.amplitude = intensity.getAmplitude();
-        style.resetPlayStyle();
+        playStyle.frequency = activity.getActivityIntensity().getFrequency();
+        playStyle.amplitude = activity.getActivityIntensity().getAmplitude();
+        Rs2Antiban.playStyle.resetPlayStyle();
+
+
     }
 
+    /**
+     * No-op (fork customization): the activity intensity is locked to VERY_LOW.
+     * Calls from scripts, hub plugins, the dynamic intensity feature and the UI slider are all
+     * ignored, so the value cannot churn (it was constantly flipping Very Low ↔ Low). Mouse speed
+     * is forced separately in NaturalMouse.getFactory() and ignores intensity anyway; the lock
+     * only keeps the panels and the per-activity playStyle seeding stable.
+     */
     public static void setActivityIntensity(ActivityIntensity activityIntensity) {
-        Rs2AntibanSettings.dynamicIntensity = false;
-        Rs2Antiban.activityIntensity = activityIntensity != null ? activityIntensity : ActivityIntensity.EXTREME;
+        logDebug("setActivityIntensity(" + activityIntensity + ") ignored — intensity is locked to VERY_LOW");
     }
 
 
@@ -489,30 +502,26 @@ public class Rs2Antiban {
      */
 
     public static void renderAntibanOverlayComponents(PanelComponent panelComponent) {
-        final PlayStyle currentPlayStyle = playStyle;
-        if (currentPlayStyle == null) return;
-        final Activity currentActivity = activity;
-        final Category currentCategory = category;
-        final ActivityIntensity currentIntensity = activityIntensity;
+        if (playStyle == null) return;
         final ProgressBarComponent progressBarComponent = new ProgressBarComponent();
         progressBarComponent.setBackgroundColor(Color.DARK_GRAY);
         progressBarComponent.setForegroundColor(ColorUtil.fromHex("#cc8400"));
         progressBarComponent.setMaximum(0);
-        progressBarComponent.setMaximum(currentPlayStyle.getSecondaryTickInterval());
+        progressBarComponent.setMaximum(playStyle.getSecondaryTickInterval());
         progressBarComponent.setValue(TIMEOUT);
         progressBarComponent.setLabelDisplayMode(ProgressBarComponent.LabelDisplayMode.TEXT_ONLY);
         progressBarComponent.setLeftLabel("0");
-        progressBarComponent.setRightLabel(String.valueOf(currentPlayStyle.getSecondaryTickInterval()));
+        progressBarComponent.setRightLabel(String.valueOf(playStyle.getSecondaryTickInterval()));
         progressBarComponent.setCenterLabel(String.valueOf(TIMEOUT));
 
         panelComponent.getChildren().add(TitleComponent.builder().text("\uD83E\uDD86 Humanizer \uD83E\uDD86")
                 .color(Color.ORANGE).build());
         panelComponent.getChildren().add(LineComponent.builder().build());
         panelComponent.getChildren().add(SplitComponent.builder()
-                .first(LineComponent.builder().left("Activity: " + (currentActivity != null ? currentActivity.getMethod() : "null")).right(Rs2AntibanSettings.devDebug ? "Dynamic: " + (Rs2AntibanSettings.dynamicActivity ? "✔" : "❌") : "").build())
-                .second(LineComponent.builder().left("Category: " + (currentCategory != null ? currentCategory.getName() : "null")).build()).build());
+                .first(LineComponent.builder().left("Activity: " + (activity != null ? activity.getMethod() : "null")).right(Rs2AntibanSettings.devDebug ? "Dynamic: " + (Rs2AntibanSettings.dynamicActivity ? "✔" : "❌") : "").build())
+                .second(LineComponent.builder().left("Category: " + (category != null ? category.getName() : "null")).build()).build());
         panelComponent.getChildren().add(LineComponent.builder().build());
-        panelComponent.getChildren().add(LineComponent.builder().left("Activity Intensity: " + (currentIntensity != null ? currentIntensity.getName() : "null")).right(Rs2AntibanSettings.devDebug ? "Dynamic: " + (Rs2AntibanSettings.dynamicIntensity ? "✔" : "❌") : "").build());
+        panelComponent.getChildren().add(LineComponent.builder().left("Activity Intensity: " + activityIntensity.getName()).right(Rs2AntibanSettings.devDebug ? "Dynamic: " + (Rs2AntibanSettings.dynamicIntensity ? "✔" : "❌") : "").build());
         if (Rs2AntibanSettings.devDebug) {
             panelComponent.getChildren().add(LineComponent.builder().left("isActionCooldownActive: " + (Rs2AntibanSettings.actionCooldownActive ? "✔" : "❌")).build());
             panelComponent.getChildren().add(LineComponent.builder().left("isEnabled: " + (Rs2AntibanSettings.antibanEnabled ? "✔" : "❌")).build());
@@ -532,19 +541,21 @@ public class Rs2Antiban {
                         + " " + WeatherModulation.getWeatherDescription()
                         + " speed=×" + String.format("%.3f", WeatherModulation.combinedSpeedFactor())).build());
         }
-        panelComponent.getChildren().add(LineComponent.builder().left("Play Style: " + currentPlayStyle.getName()).build());
-        if (Rs2AntibanSettings.simulateAttentionSpan) {
-            panelComponent.getChildren().add(LineComponent.builder().left("Play style change in: " + currentPlayStyle.getTimeLeftUntilNextSwitch()).build());
+        if (playStyle != null) {
+            panelComponent.getChildren().add(LineComponent.builder().left("Play Style: " + playStyle.getName()).build());
+            if (Rs2AntibanSettings.simulateAttentionSpan) {
+                panelComponent.getChildren().add(LineComponent.builder().left("Play style change in: " + playStyle.getTimeLeftUntilNextSwitch()).build());
+            }
+            panelComponent.getChildren().add(LineComponent.builder().build());
+            if (isCategoryBusy()) {
+                panelComponent.getChildren().add(LineComponent.builder().left("We are busy").build());
+            } else {
+                panelComponent.getChildren().add(LineComponent.builder().left("Not busy anymore, breaking").build());
+            }
+            panelComponent.getChildren().add(LineComponent.builder().build());
+            panelComponent.getChildren().add(TitleComponent.builder().text("Action cooldown(Tick)").color(Color.WHITE).build());
+            panelComponent.getChildren().add(progressBarComponent);
         }
-        panelComponent.getChildren().add(LineComponent.builder().build());
-        if (currentCategory != null && currentCategory.isBusy()) {
-            panelComponent.getChildren().add(LineComponent.builder().left("We are busy").build());
-        } else {
-            panelComponent.getChildren().add(LineComponent.builder().left("Not busy anymore, breaking").build());
-        }
-        panelComponent.getChildren().add(LineComponent.builder().build());
-        panelComponent.getChildren().add(TitleComponent.builder().text("Action cooldown(Tick)").color(Color.WHITE).build());
-        panelComponent.getChildren().add(progressBarComponent);
 
     }
 
@@ -607,7 +618,7 @@ public class Rs2Antiban {
     public static void clearTransientState() {
         Rs2Antiban.playStyle = null;
         Rs2Antiban.activity = null;
-        Rs2Antiban.activityIntensity = ActivityIntensity.EXTREME;
+        // activityIntensity is locked to VERY_LOW and deliberately not reset here (see setActivityIntensity).
         Rs2Antiban.category = null;
     }
 
