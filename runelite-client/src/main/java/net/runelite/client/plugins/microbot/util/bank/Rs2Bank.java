@@ -3681,7 +3681,7 @@ public class Rs2Bank {
      * @param rs2Item the inventory item model to lock or unlock
      * @return true if the lock state changed (detected via the slot bit flipping); false otherwise
      */
-    static boolean toggleItemLock(Rs2ItemModel rs2Item)
+    public static boolean toggleItemLock(Rs2ItemModel rs2Item)
     {
         if (rs2Item == null || !isOpen() || !Rs2Inventory.hasItem(rs2Item.getId())) return false;
 
