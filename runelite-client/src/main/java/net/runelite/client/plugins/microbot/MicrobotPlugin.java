@@ -58,6 +58,7 @@ import net.runelite.client.plugins.microbot.util.shop.Rs2Shop;
 import net.runelite.client.plugins.microbot.util.tabs.Rs2Tab;
 import net.runelite.client.plugins.microbot.util.widget.Rs2Widget;
 import net.runelite.client.plugins.microbot.util.security.HopBudget;
+import net.runelite.client.plugins.microbot.util.security.LoginFinisher;
 import net.runelite.client.plugins.microbot.util.security.LoginManager;
 import net.runelite.client.plugins.microbot.util.security.MembershipRecorder;
 import net.runelite.client.ui.ClientToolbar;
@@ -454,6 +455,7 @@ public class MicrobotPlugin extends Plugin
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged gameStateChanged)
 	{
+	   LoginManager.onGameStateEvent(gameStateChanged.getGameState());
 	   if (isLoginServerRequest(LoginManager.getLastKnownGameState(), gameStateChanged.getGameState()))
 	   {
 		   executor.execute(() -> HopBudget.getInstance().recordHop());
@@ -494,14 +496,21 @@ public class MicrobotPlugin extends Plugin
 		   // Clear all cache states when logging out through Rs2CacheManager
 		   //Rs2CacheManager.emptyCacheState(); // should not be nessary here, handled in ClientShutdown event,
 		   // and we also handle correct cache loading in onRuneScapeProfileChanged event
-		   LoginManager.markLoggedOut();
+		   LoginManager.markLoggedOut(gameStateChanged.getGameState(), executor);
 		   Microbot.setLastKnownRegions(null);
 		   Rs2LeaguesTransport.onLogout();
+	   }
+	   if (gameStateChanged.getGameState() == GameState.LOGIN_SCREEN_AUTHENTICATOR)
+	   {
+		   // The authenticator screen answers a submitted login.
+		   LoginManager.markLoggedOut(GameState.LOGIN_SCREEN_AUTHENTICATOR, executor);
 	   }
 	   if (gameStateChanged.getGameState() == GameState.LOGIN_SCREEN)
 	   {
 		   Rs2Bank.onLoginScreen();
 	   }
+	   LoginFinisher.onGameState(gameStateChanged.getGameState(), LoginManager.getLastKnownGameState(),
+		   microbotConfig.dismissWelcomeAfterManualLogin());
 	   // update last known game state to track login/logout transitions
 	   LoginManager.setLastKnownGameState(gameStateChanged.getGameState());
 	}
@@ -846,6 +855,13 @@ public class MicrobotPlugin extends Plugin
 		}
 
 		membershipRecorder.onGameTick(Microbot.getClient(), configManager, executor);
+		LoginFinisher.onGameTick(Microbot.getClient());
+	}
+
+	@Subscribe
+	public void onClientTick(ClientTick event)
+	{
+		LoginFinisher.onClientTick(Microbot.getClient());
 	}
 
 	@Subscribe(priority = 100)
