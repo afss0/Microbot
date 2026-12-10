@@ -43,6 +43,11 @@ public class NavigationButton
 		.thenComparing(NavigationButton::getTooltip);
 
 	/**
+	 * Id of the button.
+	 */
+	private final String id;
+
+	/**
 	 * Icon of button.
 	 */
 	private final BufferedImage icon;

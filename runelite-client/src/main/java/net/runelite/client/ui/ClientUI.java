@@ -1888,7 +1888,7 @@ public class ClientUI
 			if ((OSType.getOSType() != OSType.Windows || (changed & Frame.MAXIMIZED_BOTH) == 0)
 				&& !frame.getPreferredSize().equals(oldBounds.getSize()))
 			{
-				frame.containedSetSize(frame.getPreferredSize(), oldBounds);
+				frame.containedSetSize(frame.getPreferredSize(), oldBounds, false);
 				if (!doingLayout)
 				{
 					try
