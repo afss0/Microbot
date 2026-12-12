@@ -62,36 +62,44 @@ public class ClientToolbar
 	public Rectangle getNavigationBounds(NavigationButton button)
 	{
 		assert SwingUtilities.isEventDispatchThread() : "must be on EDT";
-		return clientUI.getNavigationBounds(button);
+		if (button == null)
+		{
+			return null;
+		}
+		if (button.getPanel() == null)
+		{
+			return Sidebar.screenBounds(clientToolbar.get().get(button));
+		}
+		return sidebar.get().getNavigationBounds(button);
 	}
 
 	public NavigationButton findSidebarNavigation(String tooltip)
 	{
 		assert SwingUtilities.isEventDispatchThread() : "must be on EDT";
-		return clientUI.findSidebarNavigation(tooltip);
+		return sidebar.get().findSidebarNavigation(tooltip);
 	}
 
 	public Rectangle getSidebarBounds()
 	{
 		assert SwingUtilities.isEventDispatchThread() : "must be on EDT";
-		return clientUI.getSidebarBounds();
+		return sidebar.get().getSidebarBounds();
 	}
 
 	public Rectangle getSidebarTabsBounds()
 	{
 		assert SwingUtilities.isEventDispatchThread() : "must be on EDT";
-		return clientUI.getSidebarTabsBounds();
+		return sidebar.get().getSidebarTabsBounds();
 	}
 
 	public boolean isSidebarOpen()
 	{
 		assert SwingUtilities.isEventDispatchThread() : "must be on EDT";
-		return clientUI.isSidebarOpen();
+		return sidebar.get().isSidebarOpen();
 	}
 
 	public boolean isPanelOpen(NavigationButton button)
 	{
 		assert SwingUtilities.isEventDispatchThread() : "must be on EDT";
-		return clientUI.isPanelOpen(button);
+		return sidebar.get().isPanelOpen(button);
 	}
 }

@@ -38,6 +38,7 @@ import java.awt.Insets;
 import java.awt.KeyboardFocusManager;
 import java.awt.LayoutManager;
 import java.awt.Point;
+import java.awt.Rectangle;
 import java.awt.Toolkit;
 import java.awt.Window;
 import java.awt.event.KeyEvent;
@@ -82,6 +83,7 @@ import net.runelite.client.config.ConfigManager;
 import net.runelite.client.config.RuneLiteConfig;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
+import net.runelite.client.events.ClientShutdown;
 import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.input.KeyListener;
 import net.runelite.client.util.HotkeyListener;
@@ -94,6 +96,7 @@ class Sidebar extends JComponent
 {
 	private static final String CONFIG_CLIENT_SIDEBAR_CLOSED = "clientSidebarClosed";
 	private static final String CONFIG_SIDEBAR_ORDER = "sidebarOrder";
+	private static final String CONFIG_CLIENT_SIDEBAR_TAB = "clientSidebarTab";
 
 	private static final Comparator<TabConfigItem> TCI_COMPARATOR = Comparator.<TabConfigItem>comparingInt(tci -> tci.priority)
 		.thenComparing(tci -> tci.id);
@@ -160,6 +163,10 @@ class Sidebar extends JComponent
 	private BufferedImage sidebarCloseIcon;
 
 	private String pendingWrite;
+
+	private boolean sidebarTabRestored;
+	private boolean restoringTab;
+	private boolean closing;
 
 	@RequiredArgsConstructor
 	private static class HistoryEntry
@@ -250,7 +257,7 @@ class Sidebar extends JComponent
 	@Override
 	public void updateUI()
 	{
-		backgroundColor = UIManager.getColor("ToolBar.background");
+		backgroundColor = ClientTheme.sidebarColor();
 		setBackground(backgroundColor);
 		overflowBackgroundColor = UIManager.getColor("PopupMenu.background");
 		underlineColor = UIManager.getColor("TabbedPane.underlineColor");
@@ -352,6 +359,22 @@ class Sidebar extends JComponent
 		tci.real = tb;
 		this.add(tb.panel);
 		reassignButtons();
+
+		if (!sidebarTabRestored
+			&& selectedTab == null
+			&& navBtn.getTooltip().equals(configManager.getConfiguration(RuneLiteConfig.GROUP_NAME, CONFIG_CLIENT_SIDEBAR_TAB)))
+		{
+			sidebarTabRestored = true;
+			restoringTab = true;
+			try
+			{
+				openPanel(tb, isVisible(), false);
+			}
+			finally
+			{
+				restoringTab = false;
+			}
+		}
 	}
 
 	void remove(NavigationButton navBtn)
@@ -390,7 +413,7 @@ class Sidebar extends JComponent
 				? new HistoryEntry(true, null)
 				: selectedTabHistory.getLast();
 
-			openPanel(entry.tabBtn, isVisible() && entry.sidebarOpen, false);
+			openPanel(entry.tabBtn, closing ? isVisible() : isVisible() && entry.sidebarOpen, false);
 		}
 
 		reassignButtons();
@@ -649,6 +672,11 @@ class Sidebar extends JComponent
 			{
 				selectedTab.panel.setVisible(true);
 			}
+
+			if (!restoringTab && !closing)
+			{
+				saveSidebarTab();
+			}
 		}
 
 		if (newTab == null)
@@ -670,6 +698,124 @@ class Sidebar extends JComponent
 		{
 			pushHistory();
 		}
+	}
+
+	private void saveSidebarTab()
+	{
+		sidebarTabRestored = true;
+		if (selectedTab == null)
+		{
+			configManager.unsetConfiguration(RuneLiteConfig.GROUP_NAME, CONFIG_CLIENT_SIDEBAR_TAB);
+		}
+		else
+		{
+			configManager.setConfiguration(RuneLiteConfig.GROUP_NAME, CONFIG_CLIENT_SIDEBAR_TAB, selectedTab.navBtn.getTooltip());
+		}
+	}
+
+	void finishTabRestore()
+	{
+		sidebarTabRestored = true;
+	}
+
+	@Subscribe(priority = 100)
+	private void onClientShutdown(ClientShutdown event)
+	{
+		closing = true;
+	}
+
+	NavigationButton findSidebarNavigation(String tooltip)
+	{
+		for (var v : configOrder)
+		{
+			if (v instanceof TabConfigItem)
+			{
+				var tb = ((TabConfigItem) v).real;
+				if (tb != null && tooltip.equals(tb.navBtn.getTooltip()))
+				{
+					return tb.navBtn;
+				}
+			}
+		}
+		return null;
+	}
+
+	Rectangle getNavigationBounds(NavigationButton navBtn)
+	{
+		if (navBtn == null || navBtn.getId() == null || !isShowing())
+		{
+			return null;
+		}
+		var tb = registeredButtons.get(sanitizeID(navBtn.getId()));
+		if (tb == null || tb.navBtn != navBtn || tb.parent == null)
+		{
+			return null;
+		}
+		var container = tb.parent;
+		int idx = tb.idx;
+		if (container == overflowButtons && !container.isShowing())
+		{
+			return screenBounds(overflowMenu);
+		}
+		if (!container.isShowing() || idx < 0 || idx >= container.buttons.size() || idx >= container.x.length)
+		{
+			return null;
+		}
+		Point origin = container.getLocationOnScreen();
+		return new Rectangle(origin.x + container.x[idx], origin.y + container.y[idx], TAB_WIDTH, TAB_HEIGHT);
+	}
+
+	Rectangle getSidebarBounds()
+	{
+		return screenBounds(this);
+	}
+
+	Rectangle getSidebarTabsBounds()
+	{
+		if (!sidebarButtons.isShowing())
+		{
+			return null;
+		}
+		Rectangle union = null;
+		for (int i = 0; i < sidebarButtons.buttons.size() && i < sidebarButtons.x.length; i++)
+		{
+			if (sidebarButtons.buttons.get(i) != null)
+			{
+				var bounds = new Rectangle(sidebarButtons.x[i], sidebarButtons.y[i], TAB_WIDTH, TAB_HEIGHT);
+				union = union == null ? bounds : union.union(bounds);
+			}
+		}
+		if (union == null)
+		{
+			return null;
+		}
+		union = union.intersection(new Rectangle(0, 0, sidebarButtons.getWidth(), sidebarButtons.getHeight()));
+		if (union.isEmpty())
+		{
+			return null;
+		}
+		Point origin = sidebarButtons.getLocationOnScreen();
+		union.translate(origin.x, origin.y);
+		return union;
+	}
+
+	boolean isSidebarOpen()
+	{
+		return isVisible();
+	}
+
+	boolean isPanelOpen(NavigationButton navBtn)
+	{
+		return isVisible() && navBtn != null && selectedTab != null && selectedTab.navBtn == navBtn;
+	}
+
+	static Rectangle screenBounds(Component component)
+	{
+		if (component == null || !component.isShowing())
+		{
+			return null;
+		}
+		return new Rectangle(component.getLocationOnScreen(), component.getSize());
 	}
 
 	private void giveClientFocus()

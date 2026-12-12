@@ -55,24 +55,10 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
-import net.runelite.api.Constants;
-import net.runelite.api.DecorativeObject;
-import net.runelite.api.GameObject;
-import net.runelite.api.GroundObject;
-import net.runelite.api.Scene;
-import net.runelite.api.Tile;
-import net.runelite.api.TileObject;
-import net.runelite.api.WallObject;
 import net.runelite.api.Experience;
 import net.runelite.api.IndexedSprite;
 import net.runelite.api.Menu;
-import net.runelite.api.MenuAction;
-import net.runelite.api.MenuEntry;
-import net.runelite.api.NPC;
-import net.runelite.api.Player;
-import net.runelite.api.PlayerComposition;
-import net.runelite.api.Skill;
-import net.runelite.api.VarbitComposition;
+import net.runelite.api.*;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.CommandExecuted;
@@ -100,6 +86,17 @@ import net.runelite.client.util.ColorUtil;
 import net.runelite.client.util.HotkeyListener;
 import net.runelite.client.util.ImageUtil;
 import org.slf4j.LoggerFactory;
+
+import javax.inject.Inject;
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.AWTEventListener;
+import java.awt.event.KeyEvent;
+import java.awt.image.BufferedImage;
+import java.util.Arrays;
+import java.util.List;
+
+import static java.lang.Math.min;
 
 @Slf4j
 @PluginDescriptor(
@@ -146,12 +143,6 @@ public class DevToolsPlugin extends Plugin
 	private SoundEffectOverlay soundEffectOverlay;
 
 	@Inject
-	private MicrobotClickOverlay microbotClickOverlay;
-
-	@Inject
-	private MicrobotMouseOverlay microbotMouseOverlay;
-
-	@Inject
 	private EventBus eventBus;
 
 	@Inject
@@ -159,10 +150,50 @@ public class DevToolsPlugin extends Plugin
 
 	@Inject
 	private ChatMessageManager chatMessageManager;
-
 	@Inject
 	private DevToolsConfig config;
+	private final HotkeyListener swingInspectorHotkeyListener = new HotkeyListener(() -> config.swingInspectorHotkey()) {
+		Object inspector;
 
+		@Override
+		public void hotkeyPressed() {
+			Window window = KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow();
+			try {
+				if (inspector == null) {
+					JRootPane rootPane = ((RootPaneContainer) window).getRootPane();
+					FlatInspector fi = new FlatInspector(rootPane);
+					fi.setEnabled(true);
+					inspector = fi;
+					fi.addPropertyChangeListener(ev ->
+					{
+						if ("enabled".equals(ev.getPropertyName()) && !fi.isEnabled() && inspector == ev.getSource()) {
+							inspector = null;
+						}
+					});
+				} else {
+					((FlatInspector) inspector).setEnabled(false);
+				}
+			} catch (LinkageError | Exception e) {
+				log.warn("unable to open swing inspector", e);
+				JOptionPane.showMessageDialog(window, "The swing inspector is not available.");
+			}
+		}
+	};
+	private final AWTEventListener swingInspectorKeyListener = rawEv ->
+	{
+		if (rawEv instanceof KeyEvent) {
+			KeyEvent kev = (KeyEvent) rawEv;
+			if (kev.getID() == KeyEvent.KEY_PRESSED) {
+				swingInspectorHotkeyListener.keyPressed(kev);
+			} else if (kev.getID() == KeyEvent.KEY_RELEASED) {
+				swingInspectorHotkeyListener.keyReleased(kev);
+			}
+		}
+	};
+	@Inject
+	private MicrobotClickOverlay microbotClickOverlay;
+	@Inject
+	private MicrobotMouseOverlay microbotMouseOverlay;
 	private DevToolsButton players;
 	private DevToolsButton npcs;
 	private DevToolsButton groundItems;
@@ -171,6 +202,7 @@ public class DevToolsPlugin extends Plugin
 	private DevToolsButton graphicsObjects;
 	private DevToolsButton walls;
 	private DevToolsButton decorations;
+	private DevToolsButton tileObjects;
 	private DevToolsButton projectiles;
 	private DevToolsButton location;
 	private DevToolsButton zoneBorders;
@@ -194,70 +226,16 @@ public class DevToolsPlugin extends Plugin
 	private DevToolsButton shell;
 	private DevToolsButton menus;
 	private DevToolsButton uiDefaultsInspector;
-	private DevToolsButton worldEntities;
-	private DevToolsButton tileObjects;
 	private DevToolsButton mouseClick;
 	private DevToolsButton mouseMovement;
+	private DevToolsButton worldEntities;
 	private NavigationButton navButton;
 
-	// custom devtools from microbot
+	//custom devtools from microbot
 	private DevToolsButton inventory;
 	private DevToolsButton memoryInspector;
 
 	private final Map<Integer, TestPanel> testPanels = new HashMap<>();
-
-	private final HotkeyListener swingInspectorHotkeyListener = new HotkeyListener(() -> config.swingInspectorHotkey())
-	{
-		Object inspector;
-
-		@Override
-		public void hotkeyPressed()
-		{
-			Window window = KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow();
-			try
-			{
-				if (inspector == null)
-				{
-					JRootPane rootPane = ((RootPaneContainer) window).getRootPane();
-					FlatInspector fi = new FlatInspector(rootPane);
-					fi.setEnabled(true);
-					inspector = fi;
-					fi.addPropertyChangeListener(ev ->
-					{
-						if ("enabled".equals(ev.getPropertyName()) && !fi.isEnabled() && inspector == ev.getSource())
-						{
-							inspector = null;
-						}
-					});
-				}
-				else
-				{
-					((FlatInspector) inspector).setEnabled(false);
-				}
-			}
-			catch (LinkageError | Exception e)
-			{
-				log.warn("unable to open swing inspector", e);
-				JOptionPane.showMessageDialog(window, "The swing inspector is not available.");
-			}
-		}
-	};
-
-	private final AWTEventListener swingInspectorKeyListener = rawEv ->
-	{
-		if (rawEv instanceof KeyEvent)
-		{
-			KeyEvent kev = (KeyEvent) rawEv;
-			if (kev.getID() == KeyEvent.KEY_PRESSED)
-			{
-				swingInspectorHotkeyListener.keyPressed(kev);
-			}
-			else if (kev.getID() == KeyEvent.KEY_RELEASED)
-			{
-				swingInspectorHotkeyListener.keyReleased(kev);
-			}
-		}
-	};
 
 	@Provides
 	DevToolsConfig provideConfig(ConfigManager configManager)
@@ -272,13 +250,13 @@ public class DevToolsPlugin extends Plugin
 		npcs = new DevToolsButton("NPCs");
 		inventory = new DevToolsButton("Inventory");
 		memoryInspector = new DevToolsButton("Memory");
-
 		groundItems = new DevToolsButton("Ground Items");
 		groundObjects = new DevToolsButton("Ground Objects");
 		gameObjects = new DevToolsButton("Game Objects");
 		graphicsObjects = new DevToolsButton("Graphics Objects");
 		walls = new DevToolsButton("Walls");
 		decorations = new DevToolsButton("Decorations");
+		tileObjects = new DevToolsButton("Tile Objects");
 
 		projectiles = new DevToolsButton("Projectiles");
 
@@ -309,11 +287,11 @@ public class DevToolsPlugin extends Plugin
 
 		uiDefaultsInspector = new DevToolsButton("Swing Defaults");
 
-		worldEntities = new DevToolsButton("World Entities");
-		tileObjects = new DevToolsButton("Tile Objects");
 		mouseClick = new DevToolsButton("Bot Clicks");
 		mouseMovement = new DevToolsButton("Bot Mouse");
 		mouseMovement.setActive(true);
+
+		worldEntities = new DevToolsButton("World Entities");
 
 		overlayManager.add(overlay);
 		overlayManager.add(locationOverlay);
@@ -638,29 +616,69 @@ public class DevToolsPlugin extends Plugin
 		if (EXAMINE_MENU_ACTIONS.contains(action))
 		{
 			MenuEntry entry = event.getMenuEntry();
-
 			final int identifier = event.getIdentifier();
-			String info = "ID: ";
+			String info = "";
 
 			if (action == MenuAction.EXAMINE_NPC)
 			{
 				NPC npc = entry.getNpc();
 				assert npc != null;
-				info += npc.getId();
+				info = "NPC ID: " + npc.getId();
 			}
-			else
+			else if (action == MenuAction.EXAMINE_OBJECT)
 			{
-				info += identifier;
-
-				if (action == MenuAction.EXAMINE_OBJECT)
-				{
-					WorldPoint point = WorldPoint.fromScene(client, entry.getParam0(), entry.getParam1(), client.getPlane());
-					info += " X: " + point.getX() + " Y: " + point.getY();
-				}
+				WorldPoint point = WorldPoint.fromScene(client, entry.getParam0(), entry.getParam1(), client.getPlane());
+				String objectType = getObjectType(event);
+				info = objectType + " ID: " + identifier + " X: " + point.getX() + " Y: " + point.getY();
+			}
+			else if (action == MenuAction.EXAMINE_ITEM || action == MenuAction.EXAMINE_ITEM_GROUND)
+			{
+				info = "Item ID: " + identifier;
 			}
 
 			entry.setTarget(entry.getTarget() + " " + ColorUtil.prependColorTag("(" + info + ")", JagexColors.MENU_TARGET));
 		}
+	}
+
+	private String getObjectType(MenuEntryAdded event)
+	{
+		Scene scene = client.getScene();
+		Tile[][][] tiles = scene.getTiles();
+		int z = client.getPlane();
+		MenuEntry entry = event.getMenuEntry();
+		int x = entry.getParam0();
+		int y = entry.getParam1();
+
+		if (x >= 0 && y >= 0 && z >= 0 && x < Constants.SCENE_SIZE && y < Constants.SCENE_SIZE)
+		{
+			Tile tile = tiles[z][x][y];
+			if (tile != null)
+			{
+				if (tile.getWallObject() != null && tile.getWallObject().getId() == event.getIdentifier())
+				{
+					return "Wall";
+				}
+				if (tile.getDecorativeObject() != null && tile.getDecorativeObject().getId() == event.getIdentifier())
+				{
+					return "Decorative";
+				}
+				if (tile.getGroundObject() != null && tile.getGroundObject().getId() == event.getIdentifier())
+				{
+					return "Ground";
+				}
+				if (tile.getGameObjects() != null)
+				{
+					for (GameObject gameObject : tile.getGameObjects())
+					{
+						if (gameObject != null && gameObject.getId() == event.getIdentifier())
+						{
+							return "Game";
+						}
+					}
+				}
+			}
+		}
+		return "Unknown";
 	}
 
 	@Subscribe
@@ -707,6 +725,44 @@ public class DevToolsPlugin extends Plugin
 					.onClick(c -> client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", "menu " + i_, null));
 			}
 		}
+	}
+
+	TileObject findTileObject(int x, int y, int id)
+	{
+		x += (Constants.EXTENDED_SCENE_SIZE - Constants.SCENE_SIZE) / 2;
+		y += (Constants.EXTENDED_SCENE_SIZE - Constants.SCENE_SIZE) / 2;
+		Scene scene = client.getScene();
+		Tile[][][] tiles = scene.getExtendedTiles();
+		Tile tile = tiles[client.getPlane()][x][y];
+		if (tile != null)
+		{
+			for (GameObject gameObject : tile.getGameObjects())
+			{
+				if (gameObject != null && gameObject.getId() == id)
+				{
+					return gameObject;
+				}
+			}
+
+			WallObject wallObject = tile.getWallObject();
+			if (wallObject != null && wallObject.getId() == id)
+			{
+				return wallObject;
+			}
+
+			DecorativeObject decorativeObject = tile.getDecorativeObject();
+			if (decorativeObject != null && decorativeObject.getId() == id)
+			{
+				return decorativeObject;
+			}
+
+			GroundObject groundObject = tile.getGroundObject();
+			if (groundObject != null && groundObject.getId() == id)
+			{
+				return groundObject;
+			}
+		}
+		return null;
 	}
 
 	private class TestPanel extends PluginPanel
@@ -756,44 +812,6 @@ public class DevToolsPlugin extends Plugin
 		}
 
 		clientToolbar.addNavigation(new TestPanel(id, PANEL_ICON).navBtn);
-	}
-
-	TileObject findTileObject(int x, int y, int id)
-	{
-		x += (Constants.EXTENDED_SCENE_SIZE - Constants.SCENE_SIZE) / 2;
-		y += (Constants.EXTENDED_SCENE_SIZE - Constants.SCENE_SIZE) / 2;
-		Scene scene = client.getScene();
-		Tile[][][] tiles = scene.getExtendedTiles();
-		Tile tile = tiles[client.getPlane()][x][y];
-		if (tile != null)
-		{
-			for (GameObject gameObject : tile.getGameObjects())
-			{
-				if (gameObject != null && gameObject.getId() == id)
-				{
-					return gameObject;
-				}
-			}
-
-			WallObject wallObject = tile.getWallObject();
-			if (wallObject != null && wallObject.getId() == id)
-			{
-				return wallObject;
-			}
-
-			DecorativeObject decorativeObject = tile.getDecorativeObject();
-			if (decorativeObject != null && decorativeObject.getId() == id)
-			{
-				return decorativeObject;
-			}
-
-			GroundObject groundObject = tile.getGroundObject();
-			if (groundObject != null && groundObject.getId() == id)
-			{
-				return groundObject;
-			}
-		}
-		return null;
 	}
 
 	static Map<Integer, String> loadFieldNames(Class<?> clazz)
