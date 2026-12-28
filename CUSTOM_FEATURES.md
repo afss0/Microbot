@@ -77,12 +77,35 @@ aScript modules never drop inventory items. This is a permanent product constrai
   `grep -c "ForkSwitches.cloudUiEnabled()" runelite-client/src/main/java/net/runelite/client/plugins/microbot/ui/MicrobotHelpMenu.java`
   `grep -c "ForkSwitches.cloudUiEnabled()" runelite-client/src/main/java/net/runelite/client/plugins/microbot/ui/MicrobotTour.java`
 
+### RuneLite core telemetry is inert
+- **File:** `runelite-client/src/main/java/net/runelite/client/TelemetryClient.java`
+- **What:** RuneLite's own client telemetry never leaves the machine: `submitTelemetry()`, `submitVmErrors(File)` and `submitError(...)` return immediately and `buildTelemetry()` returns `null`. The class keeps its constructor and public signatures (`RuneLite` still constructs and calls it through the OkHttp/Gson injections) — only the bodies are empty, so no upstream caller breaks.
+- **Why:** the Microbot telemetry behind `ForkSwitches` is another layer (the plugin's dashboard, bug report and flight recorder); this one is the outer RuneLite client reporting (usage pings, JVM crash-log upload, client errors). Both must stay off on the fork.
+- **Merge check:** `grep -A2 "void submitTelemetry()" runelite-client/src/main/java/net/runelite/client/TelemetryClient.java | grep "return;" | head -1`
+
+### Diagnostics: OS user name scrubbed by whole token only
+- **File:** `diagnostics/ScriptErrorReporter.java`
+- **What:** the report scrubber replaces the OS account name only when it stands alone (look-around on `[A-Za-z0-9_.-]`), not as a raw substring. On a sandbox whose account is literally `user`, the old `text.replace(user, "[user]")` turned every "username" in a report into "[user]name".
+- **Merge check:** `grep "Whole-token only" runelite-client/src/main/java/net/runelite/client/plugins/microbot/diagnostics/ScriptErrorReporter.java | head -1`
+
 ## Agent Server
 
 ### Remote Access (bindAllInterfaces)
 - **Files:** `AgentServerConfig.java`, `AgentServerPlugin.java`, `AgentHandler.java`
 - **What:** Adds `bindAllInterfaces` config option to bind agent server to `0.0.0.0` instead of `127.0.0.1`, allowing connections from other machines on the network (e.g. via Tailscale).
 - **Security:** `AgentHandler` bypasses loopback check when enabled. Config warning recommends firewall or Tailscale ACL.
+
+## Core runtime
+
+### Blocking events revalidate at dequeue
+- **File:** `BlockingEventManager.java`
+- **What:** the queue poll goes through `pollValidEvent()`: each dequeued event's `validate()` is re-checked and a stale entry (a lamp consumed elsewhere, a random event despawned, the bank closed) is dropped — removed from `pendingEvents` — instead of being re-queued forever. Re-queueing an event whose `execute()` keeps returning false held the script-pause gate with it (a no-op on every pass, nothing resumed). An exception from `validate()` is logged and treated as "not valid this pass"; the scheduler re-enqueues the event on a later pass if its condition returns.
+- **Merge check:** `grep "pollValidEvent" runelite-client/src/main/java/net/runelite/client/plugins/microbot/BlockingEventManager.java | head -1`
+
+### OverlayRenderer — null-safe clip comparison
+- **File:** `runelite-client/src/main/java/net/runelite/client/ui/overlay/OverlayRenderer.java`
+- **What:** `graphics.getClip().equals(clip)` NPEs when the `Graphics2D` has no clip; the comparison is `Objects.equals(graphics.getClip(), clip)`. One-line fork fix in an upstream RuneLite file — confirm it survives a merge.
+- **Merge check:** `grep "Objects.equals(graphics.getClip(), clip)" runelite-client/src/main/java/net/runelite/client/ui/overlay/OverlayRenderer.java | head -1`
 
 ## Entity API
 
@@ -114,6 +137,16 @@ aScript modules never drop inventory items. This is a permanent product constrai
 - **Merge check:** `grep "recoverFromCantReach" runelite-client/src/main/java/net/runelite/client/plugins/microbot/api/tileobject/models/Rs2TileObjectModel.java | head -2`
 - **Merge check:** `grep "instanceof Rs2TileObjectModel" runelite-client/src/main/java/net/runelite/client/plugins/microbot/api/tileobject/models/Rs2TileObjectModel.java | head -1`
 - **Merge check:** `grep "PENDING_MIGRATION = Set.of(" runelite-client/src/test/java/net/runelite/client/plugins/microbot/threadsafety/Rs2GameObjectUsageGuardrailTest.java | head -1`
+
+### Rs2TileObjects — compatibility helper for the removed Rs2GameObject
+- **File:** `api/tileobject/Rs2TileObjects.java`
+- **What:** static helper (`findObjectById`, `findObjectByLocation`, `findBank`, `findGrandExchangeBooth`, `exists`, `getObjectIdsByName`) routed through `Microbot.getRs2TileObjectCache().query()` and the query API (`...OnClientThread()` leaves), so fork callers keep their lookup shape without importing the legacy `util.gameobject.Rs2GameObject` package that upstream removed in 2.6.59 (and that `Rs2GameObjectUsageGuardrailTest` fails on). `findBank` / `findGrandExchangeBooth` delegate to `Rs2BankObjects`, the fork's own bank-object helpers.
+- **Merge check:** `ls runelite-client/src/main/java/net/runelite/client/plugins/microbot/api/tileobject/Rs2TileObjects.java`
+
+### Rs2BoatModel — sail button click and world-view fallback
+- **File:** `api/boat/models/Rs2BoatModel.java`
+- **What:** `setSails()` / `setStandingStill()` call `clickSailButton()` and then wait for the movement state regardless of the click's boolean (the widget click can report `false` although the panel toggled); `clickSailButton()` reads the first dynamic child into a named variable (behaviour unchanged, clearer shape). The sail menu entry no longer returns early when the heading is null, and its world-view id resolves on the client thread from the local player's world view, falling back to the top-level world view id (`-1` when neither exists) instead of bailing out when `worldViewId` is null.
+- **Merge check:** `grep "topLevelView != null ? topLevelView.getId() : -1" runelite-client/src/main/java/net/runelite/client/plugins/microbot/api/boat/models/Rs2BoatModel.java | head -1`
 
 ## Walker
 
@@ -151,6 +184,19 @@ aScript modules never drop inventory items. This is a permanent product constrai
 - **What:** Restored 2026-10-20 after `7224ac34c8` dropped the pass from `processWalk` (leaving both policy classes and their tests orphaned, plus `collectRouteTransportsForInteractionScan()` callerless). Before an active minimap interim yields the tail pass, the walker selects the first pending route interaction from one bounded scene snapshot (`RouteSceneObjectSnapshot.capture`) and gates ranged transport dispatch on `RouteObjectRangePolicy.isRangedObjectDispatchEligible` (object-executor transports, plus short fence/railing agility shortcuts). While that pass owns the interaction, the segment handler loop and the interim continuation click are suppressed.
 - **Tests:** `RouteSceneObjectSnapshotTest`, `RouteObjectRangePolicyTest`, `FirstRouteInteractionWiringTest`.
 
+### Planner convergence, shadow comparison and upstream drift gate
+- **Files (docs):** `docs/walker-roadmap.md` (canonical plan), `docs/walker-planner-selection-gate.md`, `docs/decisions/adr-0005-walker-transport-execution-boundary.md`, `docs/decisions/adr-0006-upstream-first-planner-convergence.md`, `docs/evidence/walker/2026-08-05/` (evidence set), `docs/F2P_WEBWALKER_HARNESS.md`
+- **Files (tooling):** `scripts/check-shortest-path-upstream.py`, `check-shortest-path-boundary.py`, `check-shortest-path-vendored-core.py`, `compare-shortest-path-planners.py`, `compare-shortest-path-transports.py`, `evaluate-walker-rollout-evidence.py`, `evaluate-walker-shadow-evidence.py`, `report-shortest-path-planner-performance.py`, `scripts/shortest-path-*.json` baselines, `scripts/shortest-path-planner-harness/`, `scripts/tests/test_*.py`, `.github/workflows/shortest-path-upstream-drift.yml`
+- **Files (runtime):** `agentserver/handler/WalkerShadowHandler.java` (`GET /walker/shadow`, read-only schema-v2 snapshot from `Rs2PathApi` shadow stats: submitted/completed/matches/divergences/failures/stale/discarded/pending, planner mode, candidate engine); harness plugins `testing/webwalker/F2PWebWalkerHarnessPlugin.java` + `GeLumbridgeTeleportHarnessPlugin.java` (`shadowEvidence = WalkerShadowHandler.snapshot()` in their results)
+- **What:** the fork's planner-selection program is docs + scripts + one read-only endpoint, not a runtime policy change:
+  - ADR-0006 fixes the boundary: planning runs through Microbot's `Rs2RouteRequest`/`Rs2RoutePlanner`/`Rs2RouteResult`, an engine may not read Microbot plugin globals, and selection is a three-state policy — `LOCAL` (default), `SHADOW` (local route executes while the upstream engine is compared asynchronously), `UPSTREAM_F2P_CANARY` (match-gated, non-members only; members policy needs its own evidence slice). The local result is a containment fallback, not a correctness oracle. ADR-0005: transports are immutable `Rs2TransportEdge` + explicit `Rs2TransportExecutor` capability; unregistered catalog rows fail closed.
+  - `docs/walker-roadmap.md` is the canonical roadmap; upstream `Skretzo/shortest-path` is the maintenance-preferred reference and data source, never automatically authoritative for execution.
+  - drift gates: `check-shortest-path-upstream.py` compares against the pinned upstream commit/resource blobs (`shortest-path-upstream-baseline.json`; exits 2 when upstream moved; `--json` / `--allow-drift`), plus the boundary/vendored-core checks and their baselines; the scheduled workflow runs them Mondays 06:17 UTC and on PR paths.
+  - evidence: `evaluate-walker-shadow-evidence.py` / `evaluate-walker-rollout-evidence.py` / `report-shortest-path-planner-performance.py` evaluate the harness outputs; `docs/walker-planner-selection-gate.md` records that the F2P-scope gates passed while the **production default stays LOCAL** pending an explicit decision with the paired canary+rollback artifacts.
+- **Merge check:** `ls docs/walker-roadmap.md docs/walker-planner-selection-gate.md docs/decisions/adr-0006-upstream-first-planner-convergence.md scripts/check-shortest-path-upstream.py .github/workflows/shortest-path-upstream-drift.yml`
+- **Merge check:** `grep "WalkerShadowHandler" runelite-client/src/main/java/net/runelite/client/plugins/microbot/agentserver/AgentServerPlugin.java | head -1`
+- **Merge check:** `grep "shadowEvidence" runelite-client/src/main/java/net/runelite/client/plugins/microbot/testing/webwalker/F2PWebWalkerHarnessPlugin.java | head -1`
+
 ## Mouse Sync
 
 ### Cursor Synchronization with User
@@ -158,7 +204,7 @@ aScript modules never drop inventory items. This is a permanent product constrai
 - **What:** When enabled, the bot disables user mouse input during interactions, waits a grace period after the interaction completes, then naturally moves the cursor (via NaturalMouse) back to the user's physical OS mouse position and re-enables input. Prevents "teleporting" and user/bot input conflicts.
 - **State machine:** IDLE → BOT_ACTIVE → GRACE_PERIOD → RETURNING → IDLE
 - **Emergency hotkey:** CTRL+X — immediately stops plugin and restores mouse control. Plugin disables itself via `Microbot.stopPlugin()`.
-- **Config:** `enabled` (default false), `gracePeriodMs` (default 5000), `emergencyHotkey` (default CTRL+X)
+- **Config:** `enabled` (default false), `gracePeriodMs` (default 5000), `emergencyHotkey` (default CTRL+X), `skipWhenUnfocused` (default true — skips tracking while unfocused and releases input when the window loses focus)
 - **Integration:** VirtualMouse hooks `onBotInteractionStart()` / `onBotInteractionEnd()` in all click/drag methods. Standalone moves also trigger start/end.
 - **Re-enable:** Toggle the plugin off and on via the Microbot plugin list.
 
@@ -166,9 +212,9 @@ aScript modules never drop inventory items. This is a permanent product constrai
 - **Files:** `Microbot.java`, `MouseSyncPlugin.java`
 - **What:** Removed `@Inject` from `MouseSyncPlugin` static field in `Microbot.java`. Guice's `requestStaticInjection(Microbot.class)` runs before plugin discovery, so `MouseSyncConfig` wasn't bound yet. Plugin now self-registers in `startUp()` (`Microbot.mouseSyncPlugin = this`) and clears in `shutDown()`. Field made `public` for cross-package access.
 
-### interactionInProgress Flag Fix
+### Gesture nesting — `interactionDepth` (was `interactionInProgress`)
 - **File:** `VirtualMouse.java`
-- **What:** `interactionInProgress` was declared but never set to `true`. NaturalMouse internal moves during `click()`/`drag()` triggered `mouseSyncOnEnd()` repeatedly, re-enabling user input during walker steps. Now set on entry and cleared in finally blocks of all click/drag methods.
+- **What:** top-level gestures (click/drag/scroll) open and close one MouseSync interaction via `enterInteraction()` / `exitInteraction()`, backed by an `AtomicInteger interactionDepth` (not a boolean: overlapping gestures must not end the outermost interaction while another is still running); NaturalMouse's internal `move()` calls only bump the depth. `mouseSyncOnStart()` skips re-entry only while the state is already `BOT_ACTIVE` and deliberately does NOT skip `GRACE_PERIOD` — a new gesture must restart the countdown so a previous timer can't fire mid-gesture. The old boolean flag is gone after the upstream gesture refactor; the merge check follows the new name.
 
 ### Respect User's Global Disable Input
 - **File:** `MouseSyncPlugin.java`
@@ -178,19 +224,38 @@ aScript modules never drop inventory items. This is a permanent product constrai
 - **Files:** `MouseSyncPlugin.java`, `Microbot.java`, `MicrobotPlugin.java`
 - **What:** `disableUserInput()` and `enableUserInput()` now call `InputSelector.disableClick()` / `InputSelector.enableClick()` — the same methods used by the toolbar "Disable Input" / "Enable Input" buttons. This ensures the button icon state stays in sync with the actual input state. InputSelector instance stored in `Microbot.inputSelector` (public static field with `@Getter`).
 
-### Cursor Position Tracking
+### Cursor Position Tracking → `PointerState.setFromReal`
 - **File:** `MouseSyncPlugin.java`
-- **What:** Added `cursorTracker` — a scheduled task (50ms interval) that reads the user's OS cursor position via `MouseInfo.getPointerInfo()`, converts screen→canvas coordinates (stretched-mode aware), and updates `VirtualMouse.lastMove`. Only runs while `ClientUI.getClient().isEnabled()` is true (user has input control). Skips during bot interactions and when the user clicked "Disable Input". Starts in `startUp()`, stops in `shutDown()`.
+- **What:** `cursorTracker` — a 50 ms scheduled task — reads the user's OS cursor via `MouseInfo.getPointerInfo()`, converts screen→canvas (stretched-mode aware) and writes the live pointer with `PointerState.setFromReal(...)`. It does not touch `VirtualMouse.lastMove`: that field no longer exists upstream — after the `PointerState` split the live pointer is `PointerState.get()` and `PointerState.lastBotPoint()` is bot-only. Guards: only in state `IDLE` (bot owns the cursor in BOT_ACTIVE/GRACE_PERIOD/RETURNING), only while `ClientUI.getClient().isEnabled()` (user has input control), only while the frame is focused unless `skipWhenUnfocused` is off, and never while `Rs2Walker.getCurrentTarget() != null`. Starts in `startUp()`, stops in `shutDown()`.
 
 ### Walker Activity Guard
 - **File:** `MouseSyncPlugin.java`
 - **What:** `cursorTracker` skips when `Rs2Walker.getCurrentTarget() != null`. `finishGracePeriod()` retries every 1s while walker is active — prevents cursor teleportation. `onBotInteractionStart()` also skips when `state == RETURNING` — prevents NaturalMouse cursor-return movement from triggering MouseSync (which would set `inputWasAlreadyDisabled=true` and permanently block input re-enable). During walking: each walker click disables input (BOT_ACTIVE), each click end starts grace period, next walker click cancels it.
 
+### Crosshair overlay source (`crosshairPosition`)
+- **Files:** `runelite-client/src/main/java/net/runelite/client/plugins/devtools/MicrobotMouseOverlay.java`, `MouseSyncPlugin.java`
+- **What:** the devtools crosshair draws `crosshairPosition()` instead of `botCursorPosition()`. While MouseSync holds input disabled (`isInputDisabled()` = BOT_ACTIVE or GRACE_PERIOD) it shows `PointerState.lastBotPoint()` (the bot owns the cursor); otherwise it shows the live pointer `PointerState.get()` (fed by real canvas events and the cursor tracker), falling back to the bot point when the live pointer is still unset. Upstream's `botCursorPosition()` and its test stay untouched: bot-only semantics are upstream's contract.
+- **Why:** after upstream moved the pointer to the `PointerState` split, a crosshair fed by `botCursorPosition()` froze at the bot's last emit — nothing writes `lastBotPoint()` from real input.
+- **Merge check:** `grep "crosshairPosition" runelite-client/src/main/java/net/runelite/client/plugins/devtools/MicrobotMouseOverlay.java | head -1`
+- **Merge check:** `grep "isInputDisabled" runelite-client/src/main/java/net/runelite/client/plugins/microbot/mousesync/MouseSyncPlugin.java | head -1`
+
+## Shared utility additions
+
+### Rs2Camera.zoomOutFully() — zoom-out helper
+- **File:** `util/camera/Rs2Camera.java`
+- **What:** `zoomOutFully()` sets the camera zoom to its outer limit (zoom scale is inverted: smaller = farther). When the RuneLite Camera plugin is enabled the limit comes from its config (`zoom` / `outerLimit`, capped at −400); without the plugin it is the vanilla 0 (values below 0 have no effect then). Returns the applied zoom or −1 when already within 5 of the limit (tolerance for slider drift); callers rate-limit the call — a player doesn't re-zoom every tick.
+- **Merge check:** `grep "zoomOutFully" runelite-client/src/main/java/net/runelite/client/plugins/microbot/util/camera/Rs2Camera.java | head -1`
+
+### Rs2Food — full food catalogue for heal priority
+- **File:** `util/misc/Rs2Food.java`
+- **What:** the fork's `Rs2Food` enum carries the wiki's `Food/All food` + `Food/Fast foods` tables as `(id, heal, name, tickdelay)` — `heal` is per BITE (a 2-bite pie heals twice), `tickdelay` is the first bite's eat delay in ticks and `1` marks the fast foods (`getFastFoodIds()`); non-standard delays stay as reported (standard food is 3). Foods whose heal varies by level or is random (anglerfish, kebabs, brews, snail meat…) are deliberately not listed, and holiday/quest/premade items are excluded by policy (listing them lets `Rs2InventorySetup.handleHealing()` withdraw a quest item the player is carrying on purpose). `AScriptPick.pickFood()` draws the instance after the largest per-bite heal from this table.
+- **Merge check:** `grep "Remaining edible items" runelite-client/src/main/java/net/runelite/client/plugins/microbot/util/misc/Rs2Food.java | head -1`
+
 ## Build
 
 ### aScript — AIO Multi-Script Orchestrator
 - **Files:** `ascript/` package (AScript.java, AScriptConfig.java, AScriptPlugin.java, AScriptOverlay.java, ScriptType.java, ModuleChain.java, ChainSettings.java, AScriptChainPanel.java, crafting/)
-- **What:** AIO script hosting multiple automation scripts under one plugin, built on standard `Script` (Phase enum: DISABLED/IDLE/WAITING/BANKING/RUNNING/ERROR — migrated from StateMachineScript). `Phase` describes the **automation** state only; QOL state (auto-eat) is reported separately. Modules are plain helper classes (no Guice, no Script inheritance).
+- **What:** AIO script hosting multiple automation scripts under one plugin, built on standard `Script` (Phase enum: DISABLED/IDLE/WAITING/RECOVERING/BANKING/RUNNING/ERROR — migrated from StateMachineScript). `Phase` describes the **automation** state only; QOL state (auto-eat) is reported separately. Modules are plain helper classes (no Guice, no Script inheritance).
 - **Module chain:** an optional ordered list of module steps (`MINING;FLETCHING(fletchingActivity=BOLTS,fletchingBoltType=MITHRIL)`) edited in the aScript Chain sidebar panel. Select **Module Chain** in the `Script` dropdown to start it; `Idle` is a true idle and never starts a chain. Selecting Module Chain also enables the chain switch, and a finished chain returns to `Idle` so a later Module Chain selection restarts it from the first step. A step may carry config overrides in parentheses; the orchestrator validates them against the `AScriptConfig` keys and applies them before selecting the module, so the same module can run twice with different settings (e.g. fletch bolts, then gem-tipped bolts). When the current module self-stops (`scriptSelection = IDLE`), or the orchestrator's "No Materials" verdict fires, the next configured step is selected and automation stays on; the last step stops normally unless "Loop at the end" is enabled. Hard orchestrator failures (bank unreachable, bank will not close, invalid selection) never advance the chain. The chain list is stored per RuneLite profile (`chainEnabled`, `chainModules`, `chainLoop`), and the panel saves/deletes it explicitly. **Named chain library (2026-11-08):** the same panel can store any number of named step-only presets in the hidden per-profile `chainPresets` JSON key (`ChainPresetStore`); Save as/Delete edit the library, Load applies the selected preset to `chainModules`, enables the chain and selects **Module Chain** in the main panel so the next tick executes it; Save active publishes the current editor text and toggles. Preset names and quoted values survive JSON round-trips; one active chain per profile remains the runtime contract.
 - **Current modules:**
   - **Crafting** (`ascript/crafting/`) — Gem Cutting, Glassblowing, Staff Making, Flax Spinning, Dragon Leather, Jewelry
@@ -202,6 +267,12 @@ aScript modules never drop inventory items. This is a permanent product constrai
   - **Woodcutting** (`ascript/woodcutting/`) — chop trees (bank logs) + log basket + bird-nest looting; action-filtered tree lookup around the activation anchor, best-axe auto-equip from one bank snapshot, axe spec (BVF latch), Jewelry-style random-AFK layer (`woodcuttingAfk`)
   - **Mining** (`ascript/mining/`) — mine ore rocks (bank ore) with action-filtered rock lookup around the activation anchor, Progressive mode (best ore by level + travel to a verified mine), pickaxe auto-manage (worn > inventory > best from one bank snapshot) + spec latch, gem-mine deposit-box cycle, basalt Snowflake noting, clay bracelet (withdraw + bank-closed wear), opt-in crowded-world hop, Jewelry-style AFK layer (`miningAfk`)
   - **Bolt Enchant** (`ascript/boltenchant/`) — enchant gem-tipped crossbow bolts (10 gem types × regular/dragon) with the single "Enchant Crossbow Bolt" spell: one interface click starts the game's 10-cast repeat (up to 100 bolts) and the module waits the batch out (count-drop tracking, `STALL_MS` guard against mid-batch clicks); cosmic locked anchor, elemental-staff rune coverage via the shared `Rs2Staff` catalogue, Jewelry-style AFK layer (`boltEnchantAfk`)
+  - **Fletching** (`ascript/fletching/`) — darts, bolts, gem-tipped bolts (`BOLT_TIPS`), arrows, bow stringing, unstrung bows, arrow shafts, crossbow stocks and shields; every material/product resolved by id, the production prompt is asked for its **largest** quantity (`clickLargestQuantity`, 800 ms settle, actions+label union) and the batch completes on `actions × materialsPerAction` instead of waiting out a stall; Jewelry-style random-AFK layer (`fletchingAfk`)
+  - **Motherload Mine** (`ascript/motherloadmine/`) — mine the MLM vein spots (upstairs/downstairs table in `MLMMiningSpot`), empty the sack and bank the ore via the toolbar (nuggets stay in the inventory — currency), pickaxe management (worn > inventory > bank, noted pickaxe is not a missing tool), vein/bank failure paths bounded; Jewelry-style random-AFK layer (`mlmAfk`)
+  - **Gem Crab Killer** (`ascript/gemcrabkiller/`) — combat module for the Tal Teklan gemstone-crab cave: walks through the cave entrance (57631), fights inside on the cave's own world view, counts kills per corpse and loots, walks back to bank at Tal Teklan, owns its banking because the cave entrance separates it from in-place banking; Jewelry-style random-AFK layer (`gemCrabKillerAfk`)
+  - **Barbarian Village Fisher** (`ascript/barbarianvillagefisher/`) — fly/bait fishing at Barbarian Village with `COOK_AND_BANK` / `BANK_RAW` (default `BANK_RAW`); rod/bait/feathers resolved by id and locked anchors, non-default "Bait" op picked through `AScriptClick.clickActorOp`, bank trip walks to the Edgeville bank when no bank is visible; Jewelry-style random-AFK layer (`barbarianVillageFisherAfk`)
+  - **Jewel Enchant** (`ascript/jewellenchant/`) — Lvl-1..7 jewellery enchant spells over the full `JewelryItem`/`JewelEnchantLevel` table (`enchantedIds` charge variants for the landed-cast confirmation); cosmic rune locked anchor, elemental-staff coverage per rune via the shared staff catalogue; staff resolution worn > held > bank and worn **first** in a bank cycle; `depositAllExcept` stray sweep, armed-cast gate (one re-click), auto-recast race; Jewelry-style random-AFK layer (`jewelEnchantAfk`)
+  - **Ammonite Crabs** (`ascript/ammonitecrabs/`) — kills ammonite crabs on the Fossil Island beach spots (NW/NE/SW/SE, `AmmoniteCrabLocation`); owns its food (below HP% configured; QOL auto-eat skips this module) and potion slots, recovery walk when the fight spot drifts, aggro reset (`RESETTING`) after a no-combat window at the spot; Jewelry-style AFK layer (`ammoniteCrabAfk`, min-gap 30 s)
 - **Anti-detection:**
   - All timing uses `Rs2Random.logNormalBounded()` with log-normal distributions (not uniform)
   - AFK timing: `Rs2Random.logNormalBounded(3000, 60000, weatherMultiplier)`
@@ -479,7 +550,7 @@ grep -r "Skip the tile" runelite-client/src/main/java/ | head -5
 grep "microbot_afss0" settings.gradle.kts
 grep "return 15" runelite-client/src/main/java/net/runelite/client/plugins/microbot/shortestpath/ShortestPathConfig.java | head -1
 ls runelite-client/src/main/java/net/runelite/client/plugins/microbot/mousesync/MouseSyncPlugin.java
-grep "interactionInProgress" runelite-client/src/main/java/net/runelite/client/plugins/microbot/util/mouse/VirtualMouse.java | head -3
+grep "enterInteraction\|interactionDepth" runelite-client/src/main/java/net/runelite/client/plugins/microbot/util/mouse/VirtualMouse.java | head -3
 grep "inputWasAlreadyDisabled" runelite-client/src/main/java/net/runelite/client/plugins/microbot/mousesync/MouseSyncPlugin.java | head -3
 grep "InputSelector.disableClick\|InputSelector.enableClick" runelite-client/src/main/java/net/runelite/client/plugins/microbot/mousesync/MouseSyncPlugin.java | head -3
 grep "cursorTracker" runelite-client/src/main/java/net/runelite/client/plugins/microbot/mousesync/MouseSyncPlugin.java | head -3
@@ -582,4 +653,18 @@ grep "GAME_HOLD_LOG_MS" runelite-client/src/main/java/net/runelite/client/plugin
 grep "Rs2Antiban.releaseCooldownPause()" runelite-client/src/main/java/net/runelite/client/plugins/microbot/util/antiban/AntibanPlugin.java | head -1
 grep "current > 0" runelite-client/src/main/java/net/runelite/client/plugins/microbot/util/player/Rs2Player.java | head -1
 grep "int before = Rs2Inventory.count(item.getJewelryType().getMetalBarId())" runelite-client/src/main/java/net/runelite/client/plugins/microbot/ascript/crafting/CraftingScript.java | head -1
+# fork audit 2026-12-28: core telemetry, diagnostics, event revalidation, overlay clip, crosshair, entity helpers, food/camera helpers, planner docs
+grep -A2 "void submitTelemetry()" runelite-client/src/main/java/net/runelite/client/TelemetryClient.java | grep "return;" | head -1
+grep "Whole-token only" runelite-client/src/main/java/net/runelite/client/plugins/microbot/diagnostics/ScriptErrorReporter.java | head -1
+grep "pollValidEvent" runelite-client/src/main/java/net/runelite/client/plugins/microbot/BlockingEventManager.java | head -1
+grep "Objects.equals(graphics.getClip(), clip)" runelite-client/src/main/java/net/runelite/client/ui/overlay/OverlayRenderer.java | head -1
+grep "crosshairPosition" runelite-client/src/main/java/net/runelite/client/plugins/devtools/MicrobotMouseOverlay.java | head -1
+grep "PointerState.setFromReal" runelite-client/src/main/java/net/runelite/client/plugins/microbot/mousesync/MouseSyncPlugin.java | head -1
+ls runelite-client/src/main/java/net/runelite/client/plugins/microbot/api/tileobject/Rs2TileObjects.java
+grep "topLevelView != null ? topLevelView.getId() : -1" runelite-client/src/main/java/net/runelite/client/plugins/microbot/api/boat/models/Rs2BoatModel.java | head -1
+grep "zoomOutFully" runelite-client/src/main/java/net/runelite/client/plugins/microbot/util/camera/Rs2Camera.java | head -1
+grep "Remaining edible items" runelite-client/src/main/java/net/runelite/client/plugins/microbot/util/misc/Rs2Food.java | head -1
+ls docs/walker-roadmap.md docs/walker-planner-selection-gate.md docs/decisions/adr-0006-upstream-first-planner-convergence.md scripts/check-shortest-path-upstream.py .github/workflows/shortest-path-upstream-drift.yml
+grep "WalkerShadowHandler" runelite-client/src/main/java/net/runelite/client/plugins/microbot/agentserver/AgentServerPlugin.java | head -1
+grep "shadowEvidence" runelite-client/src/main/java/net/runelite/client/plugins/microbot/testing/webwalker/F2PWebWalkerHarnessPlugin.java | head -1
 ```
